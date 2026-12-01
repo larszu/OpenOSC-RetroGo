@@ -85,6 +85,12 @@ The two combined packages, all built core modules, build provenance, and checksu
 
 GitHub Actions checks for new stable OpenOSC releases every 10 minutes and when the release workflow or `VERSION` changes on `main`. It builds both board packages, verifies the release checksums, and publishes the packages with all core modules and source code. [Release workflow](.github/workflows/release.yml)
 
+## larszu fork releases
+
+In this fork the scheduled release workflow is off. A tag `lz-openosc-v<OpenOSC tag>-retrogo-v<VERSION>`, for example `lz-openosc-v0.22.5-retrogo-v0.3.0`, builds both boards against that OpenOSC tag and publishes the packages, all cores, `build.json`, the sources and `SHA256SUMS`. [Workflow](.github/workflows/lz-release.yml)
+
+Since OpenOSC 0.22.7 the combined package carries the font pack of OpenOSC's own package and is format 2 (`OPENOSC2`); installing it needs the Recovery of 0.22.7 or later. Builds against older OpenOSC stay format 1. `build.json` names the format per model.
+
 ## Licenses
 
 See the [license and component notices](LICENSES/README.md).

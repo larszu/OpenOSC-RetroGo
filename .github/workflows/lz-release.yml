@@ -1,0 +1,118 @@
+name: lz release
+
+# larszu fork: a tag lz-openosc-v<OpenOSC tag>-retrogo-v<VERSION> builds the combined packages against
+# that bve/OpenOSC tag and publishes a release with the .osc per model, every .rgc core, build.json,
+# sources.tar.gz and SHA256SUMS. Example: lz-openosc-v0.22.5-retrogo-v0.3.0. Not tested on hardware.
+
+on:
+  push:
+    tags: ['lz-openosc-v*-retrogo-v*']
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM_REPO: bve/OpenOSC
+
+jobs:
+  build:
+    if: github.repository == 'larszu/OpenOSC-RetroGo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      openosc-tag: ${{ steps.tag.outputs.openosc-tag }}
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      - name: Read the tag
+        id: tag
+        shell: bash
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^lz-openosc-(v[0-9]+\.[0-9]+\.[0-9]+)-retrogo-v([0-9]+\.[0-9]+\.[0-9]+)$ ]]
+          openosc_tag="${BASH_REMATCH[1]}"
+          retrogo_version="${BASH_REMATCH[2]}"
+          if [[ "$retrogo_version" != "$(tr -d '\r\n' < VERSION)" ]]; then
+            echo "::error::tag names Retro-Go $retrogo_version, VERSION says $(cat VERSION)"
+            exit 1
+          fi
+          echo "openosc-tag=$openosc_tag" >> "$GITHUB_OUTPUT"
+
+      - name: Build both boards
+        shell: bash
+        env:
+          OPENOSC_TAG: ${{ steps.tag.outputs.openosc-tag }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/retrogo-venv"
+          source "$RUNNER_TEMP/retrogo-venv/bin/activate"
+          python -m pip install platformio==6.1.19
+
+          openosc="$RUNNER_TEMP/OpenOSC"
+          git -c advice.detachedHead=false clone --depth 1 --branch "$OPENOSC_TAG" \
+            "https://github.com/$UPSTREAM_REPO.git" "$openosc"
+          commit=$(git -C "$openosc" rev-parse HEAD)
+          make -j"$(nproc)" OPENOSC="$openosc" OPENOSC_REF="$commit"
+          echo "OPENOSC_COMMIT=$commit" >> "$GITHUB_ENV"
+
+      - name: Bundle source and verify checksums
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/release-sources.tar"
+          git archive --format=tar --prefix=OpenOSC-RetroGo/ "$GITHUB_SHA" > "$archive"
+          git -C "$RUNNER_TEMP/OpenOSC" archive --format=tar --prefix=OpenOSC/ \
+            "$OPENOSC_COMMIT" > "$RUNNER_TEMP/openosc-source.tar"
+          tar --concatenate --file="$archive" "$RUNNER_TEMP/openosc-source.tar"
+          gzip -n -c "$archive" > build/combined/dist/sources.tar.gz
+          cd build/combined/dist
+          sha256sum sources.tar.gz build.json >> SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-files
+          path: build/combined/dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-files
+          path: dist
+
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPENOSC_TAG: ${{ needs.build.outputs.openosc-tag }}
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+          formats=$(jq -r '[.models[] | "\(.file): package format \(.package_format // 1)"] | join(", ")' build.json)
+          {
+            echo "OpenOSC [$OPENOSC_TAG](https://github.com/$UPSTREAM_REPO/releases/tag/$OPENOSC_TAG) (commit $(jq -r .openosc_commit build.json)) with Retro-Go $(jq -r .retrogo_version build.json), built by the larszu fork. **Not tested on hardware.**"
+            echo
+            echo "Install the combined .osc for your model with OpenOSC Recovery (UPDATE FIRMWARE). Hold F4 at power-on to start Retro-Go. Copy the .rgc cores you want to /openosc/games/cores."
+            echo
+            echo "$formats. A format 2 package needs the Recovery of OpenOSC 0.22.7 or later."
+            echo
+            echo '## SHA-256'
+            echo
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } > ../notes.md
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber ./*
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file ../notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" ./* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "OpenOSC $OPENOSC_TAG with Retro-Go $(jq -r .retrogo_version build.json) (larszu fork)" \
+              --notes-file ../notes.md
+          fi

@@ -20,7 +20,7 @@ env:
 
 jobs:
   detect:
-    if: github.ref_name == github.event.repository.default_branch
+    if: github.repository == 'bve/OpenOSC-RetroGo' && github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
     outputs:
       upstream-tag: ${{ steps.release.outputs.upstream-tag }}

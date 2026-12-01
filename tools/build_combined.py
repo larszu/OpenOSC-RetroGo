@@ -64,12 +64,15 @@ class SourceCheckout:
         self.overlay(commit)
 
     def overlay(self, commit):
-        def replace(path, anchor, replacement, prefix=""):
+        def replace(path, anchor, replacement, prefix="", present=None):
             command = ["git", "-C", self.destination, "show", f"{commit}:{path}"]
             stock = subprocess.check_output(command, text=True)
-            if stock.count(anchor) != 1:
+            if present and stock.count(present) == 1:
+                result = stock  # Newer OpenOSC already has the change.
+            elif stock.count(anchor) != 1:
                 raise ValueError(f"OpenOSC {commit[:12]} changed the integration point in {path}")
-            result = prefix + stock.replace(anchor, replacement, 1)
+            else:
+                result = prefix + stock.replace(anchor, replacement, 1)
             if (self.destination / path).read_text() != result:
                 (self.destination / path).write_text(result)
 
@@ -80,7 +83,9 @@ class SourceCheckout:
         limit = "LENGTH = __openosc_flash_end - 0x08040400"
         replace("ld/application.ld", limit, f"LENGTH = 0x{SLOT_BASE:08X} - 0x08040400")
         crc_entry = "    +<update/crc32.cpp>\n"
-        replace("platformio.ini", crc_entry, crc_entry + "    +<update/image.cpp>\n")
+        image_entry = crc_entry + "    +<update/image.cpp>\n"
+        # OpenOSC 0.22.7 and later build update/image.cpp into the application themselves.
+        replace("platformio.ini", crc_entry, image_entry, present=image_entry)
         for source in sorted((ROOT / "integration/openosc").glob("retro_go_*")):
             target = self.destination / "src/application" / source.name
             data = source.read_bytes()
@@ -151,9 +156,22 @@ def build(args, checkout, commit):
         game = (runtime / model / "retro-go.bin").read_bytes()
         board = board_config.load(model)
         filename = f"openosc-retro-go-{model}.osc"
-        artifacts[filename] = combined_image(app, game, app_version, game_version, board, package_image)
+        image = combined_image(app, game, app_version, game_version, board, package_image)
+        # OpenOSC 0.22.7 and later ship a format 2 package: the image plus resources (the font pack).
+        # Carry the resources of OpenOSC's own package over unchanged.
+        stock = pio_dir / name / f"OpenOSC-Firmware-{board.name}.OSC"
+        package_format = 1
+        if hasattr(package_image, "bundle") and stock.is_file():
+            data = stock.read_bytes()
+            if data[:8] == package_image.PACKAGE_MAGIC:
+                _, resources = package_image.unbundle(data, board)
+                image = package_image.bundle(image, resources, board)
+                package_image.unbundle(image, board)
+                package_format = 2
+        artifacts[filename] = image
         provenance["models"][model] = {"file": filename, "openosc_bytes": len(app),
-                                       "retrogo_bytes": len(game), "package_bytes": len(artifacts[filename])}
+                                       "retrogo_bytes": len(game), "package_bytes": len(artifacts[filename]),
+                                       "package_format": package_format}
 
     output.mkdir(parents=True, exist_ok=True)
     for name, payload in artifacts.items():
